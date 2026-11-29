@@ -58,6 +58,30 @@ def draw(cv, frame, landmarks, obs, engine, fps, live, config):
                    color if i == 0 else (230, 233, 240), 1, cv.LINE_AA)
 
 
+def open_camera(cv, config):
+    backends = (cv.CAP_MSMF, cv.CAP_DSHOW) if sys.platform == "win32" else (cv.CAP_ANY,)
+    for backend in backends:
+        name = cv.videoio_registry.getBackendName(backend)
+        logging.info("Opening camera %d via %s", config.camera_index, name)
+        camera = cv.VideoCapture(config.camera_index, backend)
+        ok, frame = False, None
+        try:
+            if not camera.isOpened():
+                logging.warning("Could not open camera %d via %s", config.camera_index, name)
+                continue
+            camera.set(cv.CAP_PROP_FRAME_WIDTH, config.camera_width)
+            camera.set(cv.CAP_PROP_FRAME_HEIGHT, config.camera_height)
+            camera.set(cv.CAP_PROP_BUFFERSIZE, 1)
+            ok, frame = camera.read()
+            if ok and frame is not None:
+                return camera, frame
+            logging.warning("Camera %d via %s did not deliver a frame", config.camera_index, name)
+        finally:
+            if not ok or frame is None:
+                camera.release()
+    raise RuntimeError(f"Cannot read camera {config.camera_index}; check camera permission or other apps")
+
+
 def run(args):
     config = Config.load(args.config)
     if args.camera is not None:
@@ -82,21 +106,13 @@ def run(args):
     camera = landmarker = None
     try:
         options = vision.HandLandmarkerOptions(
-            base_options=mp_python.BaseOptions(model_asset_path=str(args.model.resolve())),
+            base_options=mp_python.BaseOptions(model_asset_buffer=args.model.read_bytes()),
             running_mode=vision.RunningMode.VIDEO, num_hands=1,
             min_hand_detection_confidence=config.detection_confidence,
             min_hand_presence_confidence=config.detection_confidence,
             min_tracking_confidence=config.tracking_confidence)
         landmarker = vision.HandLandmarker.create_from_options(options)
-        camera = cv.VideoCapture(config.camera_index, cv.CAP_DSHOW if sys.platform == "win32" else cv.CAP_ANY)
-        if not camera.isOpened() and sys.platform == "win32":
-            camera.release()
-            camera = cv.VideoCapture(config.camera_index, cv.CAP_MSMF)
-        if not camera.isOpened():
-            raise RuntimeError(f"Cannot open camera {config.camera_index}; check Windows camera permission / other apps")
-        camera.set(cv.CAP_PROP_FRAME_WIDTH, config.camera_width)
-        camera.set(cv.CAP_PROP_FRAME_HEIGHT, config.camera_height)
-        camera.set(cv.CAP_PROP_BUFFERSIZE, 1)
+        camera, frame = open_camera(cv, config)
         cv.namedWindow(WINDOW, cv.WINDOW_NORMAL)
         cv.resizeWindow(WINDOW, config.camera_width, config.camera_height)
         guard.start()
@@ -115,9 +131,10 @@ def run(args):
                         engine.set_enabled(not engine.enabled)
                         classifier.reset()
                     pressed[vk] = current
-            ok, frame = camera.read()
-            if not ok or frame is None:
-                raise RuntimeError("Camera stopped delivering frames; held input released")
+            if frame is None:
+                ok, frame = camera.read()
+                if not ok or frame is None:
+                    raise RuntimeError("Camera stopped delivering frames; held input released")
             now = monotonic()
             if config.mirror:
                 frame = cv.flip(frame, 1)
@@ -137,6 +154,7 @@ def run(args):
             fps = (len(frames)-1)/(frames[-1]-frames[0]) if len(frames)>1 and frames[-1]>frames[0] else 0
             draw(cv, frame, points, obs, engine, fps, args.live, config)
             cv.imshow(WINDOW, frame)
+            frame = None
             key = cv.waitKey(1) & 0xff
             if key in (27, ord("q")) or cv.getWindowProperty(WINDOW, cv.WND_PROP_VISIBLE) < 1:
                 return

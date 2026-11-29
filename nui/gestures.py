@@ -67,17 +67,31 @@ class Classifier:
                 and distance(p[base+3], p[0]) > distance(p[base+1], p[0])*1.12
             )
         index, middle, ring, pinky = extended
-        left_ratio = distance(p[4], p[8])/scale
-        right_ratio = distance(p[4], p[12])/scale
+
         # A curled fist may also place thumb/index tips close together.
         left_eligible = (not middle and not ring and not pinky
                          and distance(p[8], p[0]) > distance(p[5], p[0])*1.12)
         right_eligible = (index and not ring and not pinky
                           and distance(p[12], p[0]) > distance(p[9], p[0])*1.12)
-        left_limit = self.config.pinch_open if self.left_latched else self.config.pinch_close
-        right_limit = self.config.pinch_open if self.right_latched else self.config.pinch_close
-        self.left_latched = left_eligible and left_ratio < left_limit
-        self.right_latched = right_eligible and right_ratio < right_limit
+
+        left_ratio = distance(p[4], p[8])/scale
+        left_limit = (
+            self.config.pinch_open if self.left_latched 
+            else self.config.pinch_close
+        )
+        self.left_latched = (
+            left_eligible and left_ratio < left_limit
+        )
+
+        right_ratio = distance(p[4], p[12])/scale
+        right_limit = (
+            self.config.pinch_open if self.right_latched 
+            else self.config.pinch_close
+        )
+        self.right_latched = (
+            right_eligible and right_ratio < right_limit
+        )
+        
         thumb_open = angle(p[2], p[3], p[4]) > 145 and distance(p[4], p[5])/scale > 0.55
         if all(extended) and thumb_open:
             pose = Pose.OPEN

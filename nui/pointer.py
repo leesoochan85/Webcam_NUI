@@ -74,10 +74,12 @@ class Pointer:
         ox, oy = self.offset
         self.offset = (ox*decay, oy*decay)
         target = (clamp(mx+self.offset[0]), clamp(my+self.offset[1]))
+        
         alpha = 1-exp(-dt/self.c.smoothing_tau)
         if self.value is None:
             self.value = target
         else:
-            self.value = tuple(a+alpha*(b-a) for a, b in zip(self.value, target))
+            self.value = tuple(a+alpha*(b-a) 
+                               for a, b in zip(self.value, target))
         self.at, self.raw = now, (x, y)
         return self.value

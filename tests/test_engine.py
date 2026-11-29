@@ -34,6 +34,41 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(len(h.events("click")), 1)
         self.assertFalse(h.events("left_down"))
 
+    def test_short_pinch_keeps_the_aimed_cursor_position(self):
+        h = Harness().drive(Pose.POINT, x=0.45, y=0.55)
+        target = h.backend.position
+        h.backend.events.clear()
+
+        h.drive(Pose.LEFT_PINCH, x=0.45, y=0.40, palm_x=0.45, palm_y=0.65)
+        self.assertFalse(h.events("move"))
+        self.assertFalse(h.events("left_down"))
+
+        h.drive(Pose.POINT, 0.10, x=0.45, y=0.50)
+        self.assertEqual(len(h.events("click")), 1)
+        self.assertEqual(list(h.backend.events)[:2], [("move", *target), ("click",)])
+        self.assertEqual(h.backend.position, target)
+
+        h.drive(Pose.POINT, x=0.60, y=0.55)
+        self.assertGreater(h.backend.position[0], target[0])
+
+    def test_point_reaches_screen_corners_after_click(self):
+        for corner in (0.10, 0.90):
+            with self.subTest(corner=corner):
+                h = Harness().drive(Pose.POINT).drive(Pose.LEFT_PINCH)
+                target = h.backend.position
+                h.drive(Pose.POINT, 0.10, x=corner, y=corner)
+                self.assertEqual(h.backend.position, target)
+                self.assertEqual(len(h.events("click")), 1)
+
+                h.drive(Pose.POINT, 0.02, x=corner, y=corner)
+                edge = 0 if corner < 0.5 else 1
+                width, height = h.backend.width-1, h.backend.height-1
+                self.assertEqual(h.backend.position, (edge*width, edge*height))
+
+                opposite = 1-corner
+                h.drive(Pose.POINT, 0.02, x=opposite, y=opposite)
+                self.assertEqual(h.backend.position, ((1-edge)*width, (1-edge)*height))
+
     def test_long_pinch_drags_then_releases_without_click(self):
         h = Harness().drive(Pose.POINT).drive(Pose.LEFT_PINCH, 0.6).drive(Pose.POINT)
         self.assertEqual(len(h.events("left_down")), 1)
@@ -41,9 +76,16 @@ class EngineTests(unittest.TestCase):
         self.assertFalse(h.events("click"))
 
     def test_moving_pinch_starts_drag_before_hold(self):
-        h = Harness().drive(Pose.POINT).drive(Pose.LEFT_PINCH, 0.12)
-        h.drive(Pose.LEFT_PINCH, 0.12, x=0.65)
+        h = Harness().drive(Pose.POINT)
+        target = h.backend.position
+        h.drive(Pose.LEFT_PINCH, 0.12, y=0.38, palm_x=0.5, palm_y=0.60)
+        h.backend.events.clear()
+
+        h.drive(Pose.LEFT_PINCH, 0.12, y=0.38, palm_x=0.65, palm_y=0.60)
         self.assertTrue(h.backend.left_held)
+        self.assertEqual(list(h.backend.events)[:2], [("move", *target), ("left_down",)])
+        self.assertGreater(h.backend.position[0], target[0])
+        self.assertEqual(h.backend.position[1], target[1])
 
     def test_hand_loss_releases_drag_immediately(self):
         h = Harness().drive(Pose.POINT).drive(Pose.LEFT_PINCH, 0.6)

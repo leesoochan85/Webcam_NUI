@@ -17,13 +17,16 @@ class Pointer:
         self.lost_at = None
         self.offset = (0.0, 0.0)
         self.waiting = False
+        self.using_target = False
 
     def reset(self):
         self.__init__(self.c)
 
     def mapped(self, x, y):
-        m = self.c.edge_margin
-        return clamp((x-m)/(1-2*m)), clamp((y-m)/(1-2*m))
+        low = self.c.edge_margin
+        high = 1-low
+        span = high-low
+        return clamp((x-low)/span), clamp((y-low)/span)
 
     def mark_lost(self, now):
         if self.lost_at is not None or self.value is None or self.raw is None:
@@ -39,6 +42,8 @@ class Pointer:
             self.exit_edges.add("top")
         if y >= 1-m:
             self.exit_edges.add("bottom")
+        if self.using_target:
+            return self.value
         # When the fingertip left the active rectangle, pin the real cursor
         # exactly to that edge rather than leaving a smoothing gap.
         px, py = self.value
@@ -53,7 +58,7 @@ class Pointer:
         self.value = px, py
         return self.value
 
-    def update(self, x, y, now):
+    def update(self, x, y, now, *, target=None):
         mx, my = self.mapped(x, y)
         if self.lost_at is not None:
             band = self.c.edge_margin + self.c.edge_reentry_band
@@ -63,23 +68,36 @@ class Pointer:
             if self.exit_edges and not timed_out and not all(valid[e] for e in self.exit_edges):
                 self.waiting = True
                 return None
-            # Anchor to the last cursor location; decays while moving in-frame.
-            self.offset = (self.value[0]-mx, self.value[1]-my)
-            self.lost_at = None
             self.exit_edges.clear()
-            self.at = now
             self.waiting = False
+        resuming = target is None and (self.lost_at is not None or self.using_target)
+        if resuming:
+            # Resume fingertip tracking from the current cursor location.
+            self.offset = (self.value[0]-mx, self.value[1]-my)
+            self.at = now
+        self.lost_at = None
+        self.using_target = target is not None
+
         dt = min(max(now-(self.at if self.at is not None else now), 0), 0.1)
-        decay = exp(-dt/0.3)
-        ox, oy = self.offset
-        self.offset = (ox*decay, oy*decay)
-        target = (clamp(mx+self.offset[0]), clamp(my+self.offset[1]))
-        
+        edge_x = edge_y = False
+        if target is None:
+            # Keep the first resumed frame anchored, then honor deliberate edge positions.
+            edge_x = not resuming and mx in (0.0, 1.0)
+            edge_y = not resuming and my in (0.0, 1.0)
+            decay = exp(-dt/0.3)
+            ox, oy = self.offset
+            ox, oy = (0.0 if edge_x else ox*decay, 0.0 if edge_y else oy*decay)
+            self.offset = (ox, oy)
+            target = (mx+ox, my+oy)
+        tx, ty = target
+        tx, ty = clamp(tx), clamp(ty)
+
         alpha = 1-exp(-dt/self.c.smoothing_tau)
         if self.value is None:
-            self.value = target
+            self.value = (tx, ty)
         else:
-            self.value = tuple(a+alpha*(b-a) 
-                               for a, b in zip(self.value, target))
+            px, py = self.value
+            self.value = (tx if edge_x else px+alpha*(tx-px),
+                          ty if edge_y else py+alpha*(ty-py))
         self.at, self.raw = now, (x, y)
         return self.value

@@ -3,7 +3,7 @@ import logging
 from math import hypot
 from .config import Config
 from .gestures import Observation, Pose
-from .pointer import Pointer
+from .pointer import Pointer, clamp
 
 
 class Engine:
@@ -28,6 +28,7 @@ class Engine:
         self.toggle_fired = False
         self.pinch_start = None
         self.pinch_anchor = None
+        self.pinch_palm = None
         self.dragging = False
         self.require_release = False
         self.right_fired = False
@@ -40,7 +41,7 @@ class Engine:
 
     def _cancel_pinch(self):
         self.backend.left_up()
-        self.pinch_start = self.pinch_anchor = None
+        self.pinch_start = self.pinch_anchor = self.pinch_palm = None
         self.dragging = False
 
     def set_enabled(self, enabled):
@@ -48,7 +49,7 @@ class Engine:
         self.enabled = enabled
         self.mode = "NORMAL" if enabled else "PAUSED"
         self.capture_stage = 0
-        self.pinch_start = self.pinch_anchor = None
+        self.pinch_start = self.pinch_anchor = self.pinch_palm = None
         self.dragging = False
         self.require_release = True
         self.alt_ready = False
@@ -177,33 +178,23 @@ class Engine:
                     self.mode = "NORMAL"
                     self.alt_ready = False
             elif pose == Pose.POINT and now >= self.click_ready:
+                self.backend.move(*self.pinch_anchor)
                 self.backend.click()
                 self._note("Left click")
-            self.pinch_start = self.pinch_anchor = None
+            self.pinch_start = self.pinch_anchor = self.pinch_palm = None
             self.dragging = False
             self.click_ready = now+self.c.click_cooldown
 
-        if pose in (Pose.POINT, Pose.LEFT_PINCH):
+        if pose == Pose.POINT:
             pos = self.pointer.update(obs.x, obs.y, now)
             if pos is None:
                 self._cancel_pinch()
                 self.require_release = True
                 self.status = "Return hand from the same screen edge"
                 return
-            if pose == Pose.POINT:
-                self.backend.move(*pos)
-            else:
-                if self.pinch_start is None:
-                    self.pinch_start = now
-                    self.pinch_anchor = pos
-                dx = (pos[0]-self.pinch_anchor[0])*self.backend.width
-                dy = (pos[1]-self.pinch_anchor[1])*self.backend.height
-                if not self.dragging and (now-self.pinch_start >= self.c.drag_hold or hypot(dx, dy) >= self.c.drag_distance_px):
-                    self.backend.left_down()
-                    self.dragging = True
-                    self._note("Dragging")
-                if self.dragging:
-                    self.backend.move(*pos)
+            self.backend.move(*pos)
+        elif pose == Pose.LEFT_PINCH:
+            self._left_pinch(obs, now)
 
         if pose != Pose.RIGHT_PINCH:
             self.right_fired = False
@@ -225,6 +216,33 @@ class Engine:
                 self.backend.scroll(max(-5, min(5, -steps if self.c.scroll_invert else steps)))
                 self.scroll_y -= steps*self.c.scroll_step
                 self._note("Scrolling")
+
+    def _left_pinch(self, obs, now):
+        if self.pointer.value is None or self.pointer.lost_at is not None:
+            return
+        if self.pinch_start is None:
+            self.pinch_start = now
+            self.pinch_anchor = self.pointer.value
+            self.pinch_palm = obs.palm_x, obs.palm_y
+
+        anchor_x, anchor_y = self.pinch_anchor
+        palm_x, palm_y = self.pinch_palm
+        span = 1 - 2*self.c.edge_margin
+        drag_x = clamp(anchor_x + (obs.palm_x-palm_x)/span)
+        drag_y = clamp(anchor_y + (obs.palm_y-palm_y)/span)
+        if not self.dragging:
+            distance = hypot((drag_x-anchor_x)*self.backend.width,
+                             (drag_y-anchor_y)*self.backend.height)
+            if now-self.pinch_start >= self.c.drag_hold or distance >= self.c.drag_distance_px:
+                self.backend.move(*self.pinch_anchor)
+                self.backend.left_down()
+                self.dragging = True
+                self._note("Dragging")
+
+        target = (drag_x, drag_y) if self.dragging else self.pinch_anchor
+        pos = self.pointer.update(obs.x, obs.y, now, target=target)
+        if self.dragging:
+            self.backend.move(*pos)
 
     def _missing(self, now):
         frozen = self.pointer.mark_lost(now)
